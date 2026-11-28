@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["parser", "pipeline"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3

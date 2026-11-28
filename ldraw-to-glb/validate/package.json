@@ -1,0 +1,12 @@
+{
+  "name": "glb-validate",
+  "private": true,
+  "type": "module",
+  "description": "Checks the generated GLB files with the Khronos glTF validator",
+  "scripts": {
+    "validate": "node validate.mjs ../../out/parts"
+  },
+  "dependencies": {
+    "gltf-validator": "2.0.0-dev.3.10"
+  }
+}

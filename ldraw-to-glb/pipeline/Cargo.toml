@@ -1,0 +1,15 @@
+[package]
+name = "ldraw-pipeline"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Converts the LDraw parts library into GLB files"
+
+[[bin]]
+name = "ldraw2glb"
+path = "src/main.rs"
+
+[dependencies]
+ldraw-parser = { path = "../parser" }
+rayon = "1"
+serde_json = "1"
