@@ -76,6 +76,16 @@ impl Library {
             .map(|folder| format!("{folder}/{name}"))
             .find(|key| self.index.contains_key(key))
     }
+
+    /// Where a reference leads: the file's place in the library
+    /// (`parts/s/3001s01.dat`: lowercase, forward slashes) and on disk. For
+    /// tools that want more of a file than its geometry, or that keep
+    /// something of their own under the same name.
+    pub fn locate(&self, reference: &str) -> Option<(String, &Path)> {
+        let key = self.find(reference)?;
+        let path = self.index[&key].as_path();
+        Some((key, path))
+    }
 }
 
 impl FileSource for Library {
@@ -119,6 +129,23 @@ fn scan(dir: &Path, prefix: &str, index: &mut HashMap<String, PathBuf>) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locates_a_reference_in_the_folder_it_is_found_in() {
+        let root = std::env::temp_dir().join(format!("ldraw-parser-locate-{}", std::process::id()));
+        fs::create_dir_all(root.join("parts/s")).unwrap();
+        fs::create_dir_all(root.join("p")).unwrap();
+        fs::write(root.join("parts/s/3001S01.dat"), "0 x\n").unwrap();
+        fs::write(root.join("p/stud.dat"), "0 x\n").unwrap();
+        let library = Library::open(&root).unwrap();
+
+        let (key, path) = library.locate("S\\3001s01.DAT").unwrap();
+        assert_eq!(key, "parts/s/3001s01.dat");
+        assert!(path.ends_with("parts/s/3001S01.dat"));
+        assert_eq!(library.locate("stud.dat").unwrap().0, "p/stud.dat");
+        assert!(library.locate("nothing.dat").is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn normalizes_references() {

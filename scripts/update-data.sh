@@ -3,15 +3,17 @@
 # Run it whenever the library has a new release.
 #
 #   1. downloads the library                     -> data/ldraw/
+#      and the LDCad Shadow Library              -> data/shadow/
 #   2. converts every part                       -> out/parts/*.glb
 #      and writes the editor's data files        -> out/catalog.json, out/colors.json, out/manifest.json
 #   3. renders a thumbnail for every part        -> out/thumbnails/*.png
+#   4. works out where every part connects       -> out/connectors/*.json, out/connectors-manifest.json
 #
 # Files of parts that are no longer in the library are deleted from out/.
 #
 # Usage: scripts/update-data.sh [--skip-download] [--validate]
 #
-#   --skip-download   use the library already in data/ldraw
+#   --skip-download   use the libraries already in data/ldraw and data/shadow
 #   --validate        also check every GLB with the Khronos glTF validator
 #                     (needs Node.js; takes a few minutes)
 set -eu
@@ -42,8 +44,13 @@ step() {
 if [ "$DOWNLOAD" -eq 1 ]; then
   step "Downloading the LDraw parts library"
   "$ROOT/ldraw-to-glb/scripts/fetch-library.sh"
+  step "Downloading the LDCad Shadow Library"
+  "$ROOT/part-connectors/scripts/fetch-shadow.sh"
 elif [ ! -d "$ROOT/data/ldraw/parts" ]; then
   echo "error: no library in $ROOT/data/ldraw; run without --skip-download" >&2
+  exit 1
+elif [ ! -d "$ROOT/data/shadow/parts" ]; then
+  echo "error: no shadow library in $ROOT/data/shadow; run without --skip-download" >&2
   exit 1
 fi
 
@@ -58,5 +65,8 @@ fi
 step "Rendering thumbnails"
 (cd "$ROOT/part-thumbnails" && cargo run --release --quiet)
 
+step "Working out connectors"
+(cd "$ROOT/part-connectors" && cargo run --release --quiet)
+
 step "Done"
-du -sh "$ROOT/out/parts" "$ROOT/out/thumbnails" "$ROOT/out/catalog.json" "$ROOT/out/colors.json" "$ROOT/out/manifest.json"
+du -sh "$ROOT/out/parts" "$ROOT/out/thumbnails" "$ROOT/out/connectors" "$ROOT/out/catalog.json" "$ROOT/out/colors.json" "$ROOT/out/manifest.json" "$ROOT/out/connectors-manifest.json"

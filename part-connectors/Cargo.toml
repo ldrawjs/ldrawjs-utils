@@ -1,0 +1,14 @@
+[package]
+name = "part-connectors"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Works out where every LDraw part connects to others, from the LDCad Shadow Library"
+
+[dependencies]
+ldraw-parser = { path = "../ldraw-to-glb/parser" }
+rayon = "1"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3

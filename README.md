@@ -2,8 +2,8 @@
 
 The tools that turn the official [LDraw](https://www.ldraw.org) parts library
 into the files the [ldrawjs](https://github.com/ldrawjs/ldrawjs) editor loads:
-one 3D model and one picture per part, a searchable catalog and the colour
-table.
+one 3D model and one picture per part, a searchable catalog, the colour
+table, and for each part the places where it connects to others.
 
 The result is published from
 [ldrawjs-db](https://github.com/ldrawjs/ldrawjs-db). This repository is how
@@ -16,13 +16,15 @@ release.
 scripts/update-data.sh
 ```
 
-It downloads the library, converts every part and renders every thumbnail.
-On a ten-core laptop the conversion takes about 8 seconds and the thumbnails
-a little over a minute; the download depends on the connection.
+It downloads the library and the LDCad Shadow Library, converts every part,
+renders every thumbnail and works out every part's connectors. On a ten-core
+laptop the conversion takes about 8 seconds, the thumbnails a little over a
+minute and the connectors about a second; the download depends on the
+connection.
 
 | Option | |
 |---|---|
-| `--skip-download` | Use the library already in `data/ldraw`. |
+| `--skip-download` | Use the libraries already in `data/ldraw` and `data/shadow`. |
 | `--validate` | Also check every GLB with the Khronos glTF validator. Needs Node.js and takes a few minutes. |
 
 Everything lands in two folders, neither of which is committed:
@@ -30,14 +32,17 @@ Everything lands in two folders, neither of which is committed:
 ```
 data/
 ├── complete.zip        the library as downloaded (about 145 MB)
-└── ldraw/              the library unpacked (about 620 MB)
+├── ldraw/              the library unpacked (about 620 MB)
+└── shadow/             the LDCad Shadow Library (about 4,300 small files)
 
 out/
-├── parts/<id>.glb      one model per part (about 23,900 files, 1.3 GB)
-├── thumbnails/<id>.png one 256 x 256 picture per part (about 350 MB)
-├── catalog.json        what parts exist and how to find them
-├── colors.json         the LDraw colour table
-└── manifest.json       a report of the run: sizes, counts, problems
+├── parts/<id>.glb            one model per part (about 23,900 files, 1.3 GB)
+├── thumbnails/<id>.png       one 256 x 256 picture per part (about 350 MB)
+├── connectors/<id>.json      where each part connects to others (14 MB in all)
+├── catalog.json              what parts exist and how to find them
+├── colors.json               the LDraw colour table
+├── manifest.json             a report of the run: sizes, counts, problems
+└── connectors-manifest.json  the same for the connectors
 ```
 
 Running it again is safe. The output is deterministic: converting the same
@@ -52,7 +57,7 @@ checkout of ldrawjs-db and push it.
 ## Requirements
 
 - A recent stable Rust toolchain (1.77 or later).
-- `curl` and `unzip`, for the download.
+- `curl`, `unzip` and `git`, for the downloads.
 - Node.js, only for `--validate`.
 
 ## What is here
@@ -104,6 +109,80 @@ It reads the GLB files written by `ldraw-to-glb` and depends on the
 conventions below. If those change, its reader (`part-thumbnails/src/glb.rs`)
 has to follow.
 
+### `part-connectors/`
+
+Works out where every part connects to others: its studs, the holes studs go
+into, pins and the holes for them, axles, clips, hinges.
+
+The LDraw library has the shape of each part and nothing about how parts
+join. The [LDCad Shadow Library](https://github.com/RolandMelkert/LDCadShadowLibrary)
+adds that, but not as a list for each part: it is a patch over the LDraw
+library, a file of the same name whose lines count as added to the official
+one. The stud is described once, on the primitive `stud.dat`; a 2 x 4 plate
+has its eight studs by referencing that primitive eight times, and only the
+holes underneath are written for the plate itself. This tool reads the two
+libraries together, follows every reference with its move, turn and change of
+size, and writes each part a plain list.
+
+```sh
+cd part-connectors
+scripts/fetch-shadow.sh                       # the shadow library -> ../data/shadow
+cargo run --release                           # every part in ../data/ldraw
+cargo run --release -- --only 3001,3020       # just these parts
+cargo run --release -- --help
+cargo test --release
+```
+
+It uses `ldraw-to-glb/parser` to find files in the library. A run with
+`--only` writes those parts' files and leaves the manifest alone. Ten of the
+tests check real parts and are skipped when the two libraries are not in
+`data/`.
+
+How the two libraries are read:
+
+- **A file's snaps** are those of every file it references, each placed the
+  way the reference places that file; less what a `SNAP_CLEAR` takes away;
+  plus those its own shadow file writes or brings in with `SNAP_INCL`. Each
+  file is worked out once and remembered.
+- **A reference that resizes or mirrors a file** keeps a snap only as the
+  snap's own `scale` and `mirror` rules allow. A stud does not survive being
+  made wider; an axle may be made longer. A reference that skews a file loses
+  its snaps.
+- **Rotations written to three decimals are rotations.** Sizes within 1% are
+  the same size, and axes within 0.02 of square are square; they are then
+  made exactly so.
+- **The list is the same however the part was put together.** Every
+  repetition is laid out as a point, points that coincide are counted once,
+  and what is left is gathered into grids again: a whole rectangle where
+  there is one, rows where there is not.
+
+The published description of the format
+(<https://www.melkert.net/LDCad/tech/meta>) is older than the library, and
+LDCad itself is the only reference. Where the two differ, or the description
+is silent, this is what the tool does:
+
+- **An include brings the lines of the shadow file it names**, and of the
+  shadow files that one includes; not what the official file of that name
+  gathers from its references. `4085c` includes `4085a` for its clip and the
+  hole under it, and has its stud from its own reference to `stud.dat`.
+- **A clear inside an included file** takes away what the including part had
+  from its references, and nothing the part's own shadow file added. `2780`
+  includes `3673`, whose shadow starts by clearing; without that reaching
+  `2780` the pin would be there twice. Two includes of such a file in one
+  part do not clear each other.
+- **A grid may have three counts and three steps** (`1 C 2 C 2 0 80 60`):
+  along X, Y and Z. The described form has two, along X and Z.
+- **`mirror=corZ`** corrects a mirrored snap by its Z axis instead of its X.
+- **Properties the description does not have** (`match` and `placement` on
+  `SNAP_GEN`) are kept under `extra`. `MIRROR_INFO` and `HINTS` lines are not
+  about connecting and are only counted.
+
+`connectors-manifest.json` is the report of a run: counts, the commit of the
+shadow library, and everything that could not be used. That is shadow lines
+that could not be read, includes that lead nowhere, unknown properties, and
+for each file how many of its snaps were lost to references that resized,
+mirrored or skewed it. Look at it after the shadow library has been updated.
+
 ## The part files
 
 Each part is a standard binary glTF 2.0 file. Anything that reads glTF can
@@ -149,16 +228,191 @@ Every file passes the Khronos glTF validator without errors or warnings.
 
 ## The catalog
 
-`catalog.json` is column-oriented: `parts.id`, `parts.description`,
-`parts.category`, `parts.keywords` and `parts.flags` are arrays of the same
-length, and the same index in each is the same part. `category` is an index
-into `categories`. `flags` is a bit field whose meanings are listed under
-`flags` at the top of the file: `pattern`, `sticker`, `internal`, `alias`,
-`physicalColour`, `thirdParty` and `shortcut`. Parts are listed in LDraw's
-own order, and `aliases` maps the ids of renamed parts to their current ids.
+`catalog.json` lists every part that has a part file, and how to find it.
 
-`libraryUpdate`, in both `catalog.json` and `manifest.json`, records which
-release of the LDraw library the data came from.
+```json
+{
+  "version": 1,
+  "source": "LDraw parts library, https://www.ldraw.org, CC BY 4.0",
+  "libraryUpdate": "2026-10",
+  "categories": ["Animal", "Antenna", "..."],
+  "flags": { "pattern": 1, "sticker": 2, "internal": 4, "alias": 8, "physicalColour": 16, "thirdParty": 32, "shortcut": 64 },
+  "parts": {
+    "id": ["23714", "62575p01", "..."],
+    "description": ["Animal Ant", "Animal Ant with Marbled Trans Brown Pattern", "..."],
+    "category": [0, 0, "..."],
+    "keywords": ["", "Bricklink 62575pb01, Jungle, Rebrickable 23714pat0001, set 7624, set 7626", "..."],
+    "flags": [0, 1, "..."]
+  },
+  "aliases": { "10": "10a", "100": "3665" }
+}
+```
+
+- **`parts` is column-oriented.** Its five arrays have the same length, and
+  the same index in each is the same part. Parts are in LDraw's own order: by
+  description, with sizes in numeric order ("2 x 4" before "2 x 10").
+- **`id`** is the part's file name without `.dat`, in lowercase. It is the
+  name of the part's files here (`parts/<id>.glb`, `thumbnails/<id>.png`,
+  `connectors/<id>.json`) and what a model file calls the part.
+- **`description`** is LDraw's, tidied for reading: the padding inside sizes
+  is removed ("Brick  2 x  4" becomes "Brick 2 x 4"), and so is the character
+  LDraw puts in front to classify the part, which is in `flags` instead.
+- **`category`** is an index into `categories`, which is sorted by name. It is
+  the part's `!CATEGORY` where it has one, and the first word of its
+  description otherwise.
+- **`keywords`** is the part's `!KEYWORDS`, joined with ", ". Often ids used
+  by other catalogs.
+- **`flags`** is a bit field. The meaning of each bit is in the top-level
+  `flags`, so that a reader need not hard-code the numbers:
+
+  | Flag | Bit | Set for |
+  |---|---|---|
+  | `pattern` | 1 | A printed part: "Pattern" in the description, or a `pNN` suffix on the id. |
+  | `sticker` | 2 | A sticker, or a part with one applied: "Sticker" in the description, or a `dNN` suffix. |
+  | `internal` | 4 | `~` in front: a piece of another part, or obsolete. Not for use by itself. |
+  | `alias` | 8 | `=` in front, or an Alias type: another name for an existing part. |
+  | `physicalColour` | 16 | `_` in front, or a Physical_Colour type: a part fixed to one colour. |
+  | `thirdParty` | 32 | `\|` in front: not made by the original manufacturer. |
+  | `shortcut` | 64 | A Shortcut type: several parts assembled into one. |
+
+- **`aliases`** maps the ids of parts that were renamed (LDraw's "~Moved to"
+  files) to their current ids. Such an id has no files of its own; a model
+  that uses it means the part it leads to.
+- **`libraryUpdate`** is the newest LDraw release any of the parts belongs
+  to, as `year-number`.
+
+## The colour table
+
+`colors.json` is LDraw's colour table (`LDConfig.ldr`), sorted by code.
+
+```json
+{
+  "version": 1,
+  "source": "LDConfig.ldr, LDraw parts library, https://www.ldraw.org, CC BY 4.0",
+  "colors": [
+    { "code": 0, "name": "Black", "value": "#1B2A34", "edge": "#808080", "finish": "solid" },
+    { "code": 33, "name": "Trans Dark Blue", "value": "#0020A0", "edge": "#000B38", "finish": "solid", "alpha": 128 }
+  ]
+}
+```
+
+| Field | |
+|---|---|
+| `code` | The LDraw colour code: what a model file gives a part, and the number in the material names of the part files (`ldraw:<code>`). |
+| `name` | LDraw's name, with spaces for its underscores. |
+| `value` | The colour, as `#RRGGBB` in sRGB. |
+| `edge` | The colour of the edge lines that go with it. |
+| `finish` | `solid`, `chrome`, `pearlescent`, `rubber`, `metal` or `material` (glitter, speckle and the like). |
+| `alpha` | 0 to 255, only on a colour that is see-through. |
+| `luminance` | 0 to 255, only on a colour that glows. |
+
+## The thumbnails
+
+`thumbnails/<id>.png` is one picture per part: 256 x 256 pixels, RGBA with a
+transparent background. The part is seen from the front, the right and
+above, without perspective, and fills the picture. It is drawn in a neutral
+light grey (`#BFC4C8`) where it takes the colour it is given; prints and
+other fixed colours are their own.
+
+## The connector files
+
+`connectors/<id>.json` is the list for one part. Every part has a file; one
+with nothing known about it has an empty list. A 2 x 4 plate:
+
+```json
+{
+  "part": "3020",
+  "license": "CC BY-SA 4.0. Made from the LDCad Shadow Library ...",
+  "connectors": [
+    { "kind": "cyl", "gender": "M", "caps": "A", "secs": [["R", 6, 4]], "pos": [-30, 0, -10], "grid": [4, 2, 20, 20] },
+    { "kind": "cyl", "gender": "F", "caps": "B", "secs": [["R", 6, 4]], "pos": [-30, 8, -10], "grid": [4, 2, 20, 20] }
+  ]
+}
+```
+
+- **`part`** is the part's id. **`license`** is there whenever the list is
+  not empty.
+- **Units and axes are LDraw's**, not those of the GLB files: LDU, -Y up,
+  relative to the part's origin. They are what a model file is written in.
+- **`pos` and `ori`** place a connector. `ori` is a rotation, nine numbers row
+  by row as LDraw writes a matrix, and is left out when it is the identity.
+  A shape runs from `pos` along the **negative** Y axis of its orientation:
+  the stud above rises from the top of the plate, and the hole reaches up
+  into it from the bottom. With `"center": true` the shape lies half to each
+  side of `pos` instead.
+- **`grid`** is `[countX, countZ, stepX, stepZ]`: the connector repeated along
+  its own X and Z axes, the first one at `pos`. A 48 x 48 baseplate is one
+  line.
+- **`kind`** is one of:
+
+  | Kind | Fields | |
+  |---|---|---|
+  | `cyl` | `gender`, `secs`, `caps` | A cylinder: `M` goes into `F`. Studs, pins, axles, bars, and the holes for them. |
+  | `clp` | `radius`, `length` | A clip. It takes a bar: a male cylinder of its radius. |
+  | `fgr` | `genderOfs`, `seq`, `radius` | The fingers of a hinge: the gender of the first, the width of each, the radius of their tips where given. |
+  | `gen` | `gender`, `bounding`, `group` | Anything else. Fits only another of the same `group`. `bounding` is a rough size: `["box", x, y, z]` (half sizes), `["cube", size]`, `["cyl", radius, length]`, `["sph", radius]` or `["pnt"]`. |
+  | `sph` | `gender`, `radius` | A ball, or the socket for one. The shadow library writes these as `gen` at present, so none are published. |
+
+- **`secs`** is a cylinder's shape along its length, as `[shape, radius,
+  length]` for each stretch: `R` round, `A` axle, `S` square; `_L` and `L_`
+  are a rim that gives way, belonging to the stretch before or after. A stud
+  is `[["R", 6, 4]]`; the hole in a Technic beam is
+  `[["R", 8, 2], ["R", 6, 16], ["R", 8, 2]]`.
+- **`caps`** says which ends of a cylinder are closed: `none`, `A` (the end at
+  `pos`), `B` (the far end) or `two`.
+- **`slide`** marks a connection the parts can slide along; **`group`**, where
+  a connector has one, limits it to others of the same group; **`extra`** holds
+  properties this tool does not know, as the shadow library wrote them
+  (`{"placement": "free"}`). All three are left out when they do not apply.
+- **A round cylinder has no turn of its own.** LDraw files turn studs about
+  their own axis every which way, which means nothing for a round shape.
+  Such a connector is written in the one orientation that goes with the way
+  it points, so an upright stud has no `ori` at all. Axles, square holes,
+  clips and the rest keep the turn they were given.
+
+Two parts join where a male and a female connector of matching shape are at
+the same place, on the same axis. A brick sits on another when the `pos` of
+its holes is at the `pos` of the other's studs. The files say where the
+connectors are; what fits what, how much play there is, and whether the
+parts then pass through each other, is for the program that uses them.
+
+Coverage follows the shadow library. In the 2026-11 library 18,141 of 24,043
+parts have at least one connector (every plate, 96% of bricks, 85% of
+Technic). A part the shadow library has no file for still has the studs its
+primitives give it, but not the holes underneath, which are written part by
+part.
+
+## The reports
+
+Two files describe a run and are not needed to use the data.
+
+`manifest.json`, from `ldraw-to-glb`:
+
+| Field | |
+|---|---|
+| `generator`, `source`, `libraryUpdate` | What made the files, from what, and from which LDraw release. |
+| `units`, `upAxis`, `ldrawUnitInMetres` | `"metres"`, `"+Y"` and `0.0004`: the space the part files are in. |
+| `parts` | By id: `file`, `description` (as LDraw writes it), `bytes`, `triangles`, `vertices`, `lines`, `conditionalLines`. |
+| `aliases` | The same map as in the catalog. |
+| `empty` | Parts with nothing to draw, by id, with their description. They have no files. |
+| `failed` | Parts that could not be converted, by id, with the reason. |
+| `problems` | Parts that were converted with something amiss, by id: `missingFiles` (references that lead nowhere) and `unparsedLines`. |
+
+`connectors-manifest.json`, from `part-connectors`:
+
+| Field | |
+|---|---|
+| `generator`, `sources`, `license` | What made the files, from what, and the licence they are under. |
+| `libraryUpdate`, `shadowCommit` | The LDraw release, and the commit of the shadow library. |
+| `units`, `upAxis` | `"LDU"` and `"-Y"`: the space the connector files are in. |
+| `counts` | `parts` (files written), `withConnectors`, `withoutConnectors`, `moved` (renamed parts, which have no file), `connectors` (lines), `places` (what the lines stand for once their grids are counted out) and `placesByKind`. |
+| `shadowFiles` | `all`, `used`, and the list of those `unused`: shadow files for parts the LDraw library no longer has. |
+| `problems.failed` | Parts whose file could not be written, by id. |
+| `problems.unresolvedIncludes` | By file: the `SNAP_INCL` references that name no shadow file. |
+| `problems.unreadableLines` | By file (`shadow/...` or `ldraw/...`): the shadow lines that could not be read, with line numbers. |
+| `problems.snapsLostToReferences` | By the file the snaps were in: how many did not survive a reference, as `scaled`, `mirrored` or `sheared`. |
+| `problems.unknownToThisProgram` | Properties and names the format's description does not have, with counts. |
+| `problems.otherLdcadLines` | `!LDCAD` lines that are not about connecting, by name, with counts. |
 
 ## Known limits
 
@@ -168,9 +422,11 @@ release of the LDraw library the data came from.
 - Only the official library is converted, not unofficial parts.
 - Thumbnails draw every part opaque, in one neutral colour; a part that is
   normally transparent does not look it.
-
-Design notes and the record of what was measured and checked are in each
-tool's `TASKS.md`. They are written in Hebrew.
+- Connectors are as complete as the shadow library is. A part it has no file
+  for gets its studs and not its holes, and the tubes under bricks
+  (`stud4.dat`) are switched off in the shadow library itself. Hollow studs
+  that a part makes longer (`stud2a.dat`) are lost, by the shadow library's
+  own rule: about 260 snaps in all.
 
 ## Licence and credits
 
@@ -181,7 +437,15 @@ The data it processes is the
 community, licensed under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The generated
 files are derived from it and carry the same licence; the attribution is
-written into every part file. LDraw™ is a trademark owned and licensed by the
+written into every part file.
+
+The connector files are also derived from the
+[LDCad Shadow Library](https://github.com/RolandMelkert/LDCadShadowLibrary)
+by Roland Melkert and its contributors, licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). That licence
+is share-alike: `connectors/` and `connectors-manifest.json` are published
+under CC BY-SA 4.0, and each file with connectors says so. They are kept
+apart from the part files for this reason, which stay under CC BY 4.0. LDraw™ is a trademark owned and licensed by the
 Jessiman Estate.
 
 This is an independent, community project. It is not affiliated with,
