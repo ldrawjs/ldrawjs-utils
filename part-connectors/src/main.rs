@@ -13,43 +13,54 @@ use serde_json::{json, Value};
 
 const USAGE: &str = "\
 Works out where every LDraw part connects to others (studs, the holes they go
-into, pins, axles, clips), from the LDraw library and the LDCad Shadow Library:
+into, pins, axles, clips), from the LDraw library, the LDCad Shadow Library and
+the additions to it that are kept beside this program:
 
   connectors/<id>.json       the connectors of one part; one file for every part
   connectors-manifest.json   a report of this run: counts, sources, problems
 
 A full run also deletes the files of parts that are no longer in the library.
 
-Usage: part-connectors [--library <dir>] [--shadow <dir>] [--out <dir>] [--only <part,part,...>]
+Usage: part-connectors [--library <dir>] [--shadow <dir>] [--additions <dir>] [--out <dir>]
+                       [--only <part,part,...>]
 
-  --library  LDraw folder containing parts/ and p/            (default: ../data/ldraw)
-  --shadow   Shadow library folder containing parts/ and p/   (default: ../data/shadow)
-  --out      Output folder                                    (default: ../out)
-  --only     Just these parts, e.g. 3001,3020. A partial run writes their
-             files only and leaves the manifest untouched.
+  --library    LDraw folder containing parts/ and p/            (default: ../data/ldraw)
+  --shadow     Shadow library folder containing parts/ and p/   (default: ../data/shadow)
+  --additions  Our own shadow files, in the same layout         (default: additions)
+  --out        Output folder                                    (default: ../out)
+  --only       Just these parts, e.g. 3001,3020. A partial run writes their
+               files only and leaves the manifest untouched.
 ";
 
 /// Goes into every file that has connectors: the shadow library's licence asks
 /// that what is made from it says where it came from and keeps the licence.
 const LICENSE: &str = "CC BY-SA 4.0. Made from the LDCad Shadow Library \
-(https://github.com/RolandMelkert/LDCadShadowLibrary) and the LDraw parts library (https://www.ldraw.org).";
+(https://github.com/RolandMelkert/LDCadShadowLibrary), with additions by ldrawjs \
+(https://github.com/ldrawjs/ldrawjs-utils), and the LDraw parts library (https://www.ldraw.org).";
 
 struct Args {
     library: PathBuf,
     shadow: PathBuf,
+    additions: PathBuf,
     out: PathBuf,
     only: Option<Vec<String>>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args =
-        Args { library: "../data/ldraw".into(), shadow: "../data/shadow".into(), out: "../out".into(), only: None };
+    let mut args = Args {
+        library: "../data/ldraw".into(),
+        shadow: "../data/shadow".into(),
+        additions: "additions".into(),
+        out: "../out".into(),
+        only: None,
+    };
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
         let mut value = || iter.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--library" => args.library = value()?.into(),
             "--shadow" => args.shadow = value()?.into(),
+            "--additions" => args.additions = value()?.into(),
             "--out" => args.out = value()?.into(),
             "--only" => {
                 args.only = Some(
@@ -93,7 +104,11 @@ enum Outcome {
 
 fn run(args: &Args) -> Result<(), String> {
     let started = Instant::now();
-    let disk = Disk::open(&args.library, &args.shadow)
+    // Leaving the additions out by mistake would quietly publish fewer connectors.
+    if !args.additions.join("p").is_dir() && !args.additions.join("parts").is_dir() {
+        return Err(format!("no additions in {}: it has neither p/ nor parts/", args.additions.display()));
+    }
+    let disk = Disk::open(&args.library, &args.shadow, Some(&args.additions))
         .map_err(|e| format!("cannot open {} with {}: {e}", args.library.display(), args.shadow.display()))?;
     let files = match &args.only {
         Some(only) => only.clone(),
@@ -102,11 +117,13 @@ fn run(args: &Args) -> Result<(), String> {
     let out_dir = args.out.join("connectors");
     fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
     println!(
-        "Working out the connectors of {} parts from {} and {} shadow files in {}",
+        "Working out the connectors of {} parts from {} and {} shadow files in {}, {} of them added to from {}",
         files.len(),
         args.library.display(),
         disk.shadow.len(),
-        args.shadow.display()
+        args.shadow.display(),
+        disk.added.len(),
+        args.additions.display()
     );
 
     let resolver = Resolver::new(&disk);
@@ -134,7 +151,7 @@ fn run(args: &Args) -> Result<(), String> {
 
     let mut written = BTreeSet::new();
     let mut failed = BTreeMap::new();
-    let (mut moved, mut with, mut lines, mut places) = (0usize, 0usize, 0usize, 0usize);
+    let (mut moved, mut with, mut lines, mut places, mut tubes) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     let mut update = None;
     for (id, outcome) in &outcomes {
@@ -150,6 +167,9 @@ fn run(args: &Args) -> Result<(), String> {
                 lines += connectors.len();
                 for connector in connectors {
                     places += connector.places();
+                    if connector.is_tube() {
+                        tubes += connector.places();
+                    }
                     *by_kind.entry(connector.kind().to_string()).or_default() += connector.places();
                 }
             }
@@ -170,6 +190,7 @@ fn run(args: &Args) -> Result<(), String> {
             "connectors": lines,
             "places": places,
             "placesByKind": by_kind,
+            "tubeHoles": tubes,
         });
         let manifest = manifest(&disk, &resolver.seen(), args, update, counts, &failed);
         write_json(&args.out.join("connectors-manifest.json"), &manifest)?;
@@ -185,6 +206,7 @@ fn run(args: &Args) -> Result<(), String> {
     for (kind, count) in &by_kind {
         println!("  {kind:<18} {count}");
     }
+    println!("Tube holes among them: {tubes}");
     println!("Time:                {:.1} s", started.elapsed().as_secs_f64());
     if full_run {
         println!("Stale removed:       {removed}");
@@ -280,6 +302,7 @@ fn manifest(
         "generator": concat!("part-connectors ", env!("CARGO_PKG_VERSION")),
         "sources": [
             "LDCad Shadow Library, https://github.com/RolandMelkert/LDCadShadowLibrary, CC BY-SA 4.0",
+            "Additions to it, part-connectors/additions in https://github.com/ldrawjs/ldrawjs-utils, CC BY-SA 4.0",
             "LDraw parts library, https://www.ldraw.org, CC BY 4.0",
         ],
         "license": LICENSE,
@@ -289,6 +312,7 @@ fn manifest(
         "upAxis": "-Y",
         "counts": counts,
         "shadowFiles": { "all": disk.shadow.len(), "used": used.len(), "unused": unused },
+        "additions": disk.added,
         "problems": {
             "failed": failed,
             "unresolvedIncludes": unresolved,

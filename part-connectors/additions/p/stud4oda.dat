@@ -1,0 +1,7 @@
+0 Additions to the LDCad Shadow Library for "Stud Tube Open without Outer Cylinder, Top Surface and Top Edge"
+
+0 Author: ldrawjs
+0 !LICENSE CC BY-SA 4.0
+
+0 // A stud fits in the hole inside this tube. See "Additions to the shadow library" in the README of ldrawjs-utils.
+0 !LDCAD SNAP_CYL [id=aStud] [gender=F] [caps=A] [secs=R 6 4] [scale=YOnly]

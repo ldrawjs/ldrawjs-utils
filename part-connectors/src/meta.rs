@@ -49,6 +49,19 @@ pub struct Notes {
     pub malformed: Vec<String>,
 }
 
+impl Notes {
+    /// Takes in the notes of lines that count as part of the same file.
+    pub fn merge(&mut self, other: Notes) {
+        for (name, count) in other.ignored {
+            *self.ignored.entry(name).or_default() += count;
+        }
+        for (name, count) in other.unknown {
+            *self.unknown.entry(name).or_default() += count;
+        }
+        self.malformed.extend(other.malformed);
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scanned {
     /// The first line of the file, e.g. `Brick  2 x  4`.

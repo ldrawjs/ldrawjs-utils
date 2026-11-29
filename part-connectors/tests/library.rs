@@ -15,7 +15,9 @@ fn disk() -> Option<Disk> {
         eprintln!("skipped: the libraries are not in {}", data.display());
         return None;
     }
-    Some(Disk::open(&data.join("ldraw"), &data.join("shadow")).expect("libraries open"))
+    // With the additions, as a run does: what is checked here is what is published.
+    let additions = Path::new(env!("CARGO_MANIFEST_DIR")).join("additions");
+    Some(Disk::open(&data.join("ldraw"), &data.join("shadow"), Some(&additions)).expect("libraries open"))
 }
 
 fn part(disk: &Disk, id: &str) -> Vec<Value> {
@@ -35,6 +37,10 @@ fn a_2x4_brick_has_eight_studs_on_top_and_eight_holes_underneath() {
     assert_eq!(
         brick,
         vec![
+            // The three tubes between the holes, each hollow. They are closed at the top, 4 below
+            // the top face, and run 20 down from there: a stud goes in at the bottom, 24 below.
+            json!({"kind": "cyl", "gender": "F", "caps": "A", "secs": [["R", 6, 20]], "pos": [-20, 4, 0], "grid": [3, 1, 20, 0],
+                   "ori": [1, 0, 0, 0, -1, 0, 0, 0, -1], "tube": true}),
             // Studs rise from the top face, which is at the part's zero height.
             json!({"kind": "cyl", "gender": "M", "caps": "A", "secs": [["R", 6, 4]], "pos": [-30, 0, -10], "grid": [4, 2, 20, 20]}),
             // The holes open at the bottom, 24 below, and reach up into the brick.
@@ -48,7 +54,8 @@ fn a_brick_sits_on_another_where_its_holes_meet_the_studs() {
     let Some(disk) = disk() else { return };
     let brick = part(&disk, "3001");
     let stud = &of(&brick, "cyl", "M")[0]["pos"];
-    let hole = &of(&brick, "cyl", "F")[0]["pos"];
+    let holes = of(&brick, "cyl", "F");
+    let hole = &holes.iter().find(|hole| hole.get("tube").is_none()).expect("ordinary holes")["pos"];
     // The same places across the brick: one brick straight on top of another.
     assert_eq!((&stud[0], &stud[2]), (&hole[0], &hole[2]));
     // And 24 apart in height, which is how far up the second brick's origin goes (LDraw's Y points down).
@@ -60,7 +67,12 @@ fn a_plate_is_a_brick_a_third_as_high() {
     let Some(disk) = disk() else { return };
     let plate = part(&disk, "3020");
     assert_eq!(of(&plate, "cyl", "M")[0]["grid"], json!([4, 2, 20, 20]));
-    assert_eq!(of(&plate, "cyl", "F")[0]["pos"], json!([-30, 8, -10]));
+    let holes = of(&plate, "cyl", "F");
+    let ordinary = holes.iter().find(|hole| hole.get("tube").is_none()).expect("ordinary holes");
+    assert_eq!(ordinary["pos"], json!([-30, 8, -10]));
+    // Its tubes are as long as it is high, less the top: they open at the same height as the holes.
+    let tube = holes.iter().find(|hole| hole["tube"] == true).expect("tubes");
+    assert_eq!((&tube["pos"], &tube["secs"]), (&json!([-20, 4, 0]), &json!([["R", 6, 4]])));
 }
 
 #[test]

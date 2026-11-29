@@ -10,6 +10,8 @@ The result is published from
 that data is made, and made again whenever the LDraw library has a new
 release.
 
+![How the parts data is made: the LDraw library and the LDCad Shadow Library go through three tools into the files that ldrawjs-db publishes](docs/data-flow.svg)
+
 ## One command
 
 ```sh
@@ -138,6 +140,11 @@ It uses `ldraw-to-glb/parser` to find files in the library. A run with
 tests check real parts and are skipped when the two libraries are not in
 `data/`.
 
+Beside the shadow library it reads `part-connectors/additions/`: a few shadow
+files of our own, described under
+[Additions to the shadow library](#additions-to-the-shadow-library).
+`--additions <dir>` names another folder.
+
 How the two libraries are read:
 
 - **A file's snaps** are those of every file it references, each placed the
@@ -176,6 +183,57 @@ is silent, this is what the tool does:
 - **Properties the description does not have** (`match` and `placement` on
   `SNAP_GEN`) are kept under `extra`. `MIRROR_INFO` and `HINTS` lines are not
   about connecting and are only counted.
+
+#### Additions to the shadow library
+
+`part-connectors/additions/` holds files in the shadow library's own format,
+under the same paths (`p/stud4.dat`). The lines of each count as written
+after those of the shadow library's file of the same name, so they can add
+to a file, and with `SNAP_CLEAR` take away from it. They are under the
+shadow library's licence, CC BY-SA 4.0. The folder is part of this
+repository; nothing is downloaded for it.
+
+What is there now is one thing: **the hole inside a tube**. The tubes under
+a brick or a plate two studs wide or more are hollow, and a stud fits inside
+one. The shadow library says so for three of the primitives such tubes are
+drawn with (`stud4o.dat`, `stud4od.dat`, `stud16.dat`), with this line:
+
+```
+0 !LDCAD SNAP_CYL [ID=aStud] [gender=F] [caps=A] [secs=R 6 4] [scale=YOnly]
+```
+
+For the most used one, `stud4.dat`, it has the line switched off, with a
+note that LDCad cannot yet keep such a hole from catching parts that were
+meant for the ordinary holes beside it. The other primitives of the family
+have no shadow file at all. The additions give the same line to every tube
+primitive that is hollow all the way and has its open end where a stud's top
+would be:
+
+| Primitives | |
+|---|---|
+| `stud4`, `stud4a`, `stud4h`, `stud4oda` | The plain tube and its variants. |
+| `stud4f1n` … `stud4f5n` (eleven files) | The tube with fillets to the walls beside it. |
+| `stud16a`, `stud16od`, `stud21a`, `stud22a` | The split and the slotted tube. |
+
+`stud4s.dat` and `stud4s2.dat` are left out: they are the slanted inner end
+of a tube under a slope, not its opening. `stud3.dat` is a solid pin.
+
+- **The line keeps the name `aStud`.** That is how a part's shadow file takes
+  such a hole away again (`SNAP_CLEAR [ID=aStud]`, which five parts do), and
+  how this tool knows the hole for what it is: every hole of that name,
+  the shadow library's own three included, is written with `"tube": true`.
+- **A tube the part has a hole of its own for is not written twice.** Many
+  parts with one tube, round plates and cones among them, have that hole in
+  their own shadow file, since the primitive's was switched off. Where a
+  tube opens within 0.05 LDU of where an ordinary hole of stud width opens,
+  only the ordinary hole is written. That happens about 1,200 times.
+- **What it was checked against.** LeoCAD carries stud and hole positions
+  for 318 parts, worked out separately. For the 299 parts both have, every
+  one of the 572 tube holes written here is in LeoCAD's list as well, and
+  the holes LeoCAD has that are missing here went from 762 to 197. Most of
+  those that remain are ordinary holes of parts the shadow library has no
+  file for. Nothing was copied from LeoCAD's data, which is under another
+  licence; it was only compared with.
 
 `connectors-manifest.json` is the report of a run: counts, the commit of the
 shadow library, and everything that could not be used. That is shadow lines
@@ -325,7 +383,9 @@ with nothing known about it has an empty list. A 2 x 4 plate:
   "license": "CC BY-SA 4.0. Made from the LDCad Shadow Library ...",
   "connectors": [
     { "kind": "cyl", "gender": "M", "caps": "A", "secs": [["R", 6, 4]], "pos": [-30, 0, -10], "grid": [4, 2, 20, 20] },
-    { "kind": "cyl", "gender": "F", "caps": "B", "secs": [["R", 6, 4]], "pos": [-30, 8, -10], "grid": [4, 2, 20, 20] }
+    { "kind": "cyl", "gender": "F", "caps": "B", "secs": [["R", 6, 4]], "pos": [-30, 8, -10], "grid": [4, 2, 20, 20] },
+    { "kind": "cyl", "gender": "F", "caps": "A", "secs": [["R", 6, 4]], "pos": [-20, 4, 0], "grid": [3, 1, 20, 0],
+      "ori": [1, 0, 0, 0, -1, 0, 0, 0, -1], "tube": true }
   ]
 }
 ```
@@ -359,7 +419,20 @@ with nothing known about it has an empty list. A 2 x 4 plate:
   is `[["R", 6, 4]]`; the hole in a Technic beam is
   `[["R", 8, 2], ["R", 6, 16], ["R", 8, 2]]`.
 - **`caps`** says which ends of a cylinder are closed: `none`, `A` (the end at
-  `pos`), `B` (the far end) or `two`.
+  `pos`), `B` (the far end) or `two`. For a hole this is what says where it
+  is entered, and it is not always at `pos`: the ordinary holes above are
+  closed at `B` and open at `pos`, on the underside of the plate; the third
+  line is written from its closed end, 4 below the top, and opens at the far
+  end, `pos` and four along the way it runs, which is the underside again. A
+  hole with `none` is entered from either end.
+- **`tube`** marks the hole inside a tube under a part: the three tubes
+  between the eight holes of the plate above. A stud fits in one, and the
+  part then sits half a stud off, in both directions, from where its
+  ordinary holes would put it. Such a hole has the shape of any other hole
+  for a stud, so the mark is the only way to tell the two apart: to prefer
+  the ordinary holes, or to leave the tubes out. A tube that the part has an
+  ordinary hole for, opening at the same place, is written once, as that
+  hole.
 - **`slide`** marks a connection the parts can slide along; **`group`**, where
   a connector has one, limits it to others of the same group; **`extra`** holds
   properties this tool does not know, as the shadow library wrote them
@@ -371,16 +444,18 @@ with nothing known about it has an empty list. A 2 x 4 plate:
   clips and the rest keep the turn they were given.
 
 Two parts join where a male and a female connector of matching shape are at
-the same place, on the same axis. A brick sits on another when the `pos` of
-its holes is at the `pos` of the other's studs. The files say where the
+the same place, on the same axis. A brick sits on another when the open end
+of its holes is at the `pos` of the other's studs. The files say where the
 connectors are; what fits what, how much play there is, and whether the
 parts then pass through each other, is for the program that uses them.
 
-Coverage follows the shadow library. In the 2026-11 library 18,141 of 24,043
+Coverage follows the shadow library. In the 2026-11 library 18,404 of 24,043
 parts have at least one connector (every plate, 96% of bricks, 85% of
 Technic). A part the shadow library has no file for still has the studs its
-primitives give it, but not the holes underneath, which are written part by
-part.
+primitives give it, and the tubes under it, but not the ordinary holes
+underneath, which are written part by part. The tubes are not from the
+shadow library, which has them switched off; they are an addition of this
+project's, 25,738 of them in 4,142 parts.
 
 ## The reports
 
@@ -405,8 +480,9 @@ Two files describe a run and are not needed to use the data.
 | `generator`, `sources`, `license` | What made the files, from what, and the licence they are under. |
 | `libraryUpdate`, `shadowCommit` | The LDraw release, and the commit of the shadow library. |
 | `units`, `upAxis` | `"LDU"` and `"-Y"`: the space the connector files are in. |
-| `counts` | `parts` (files written), `withConnectors`, `withoutConnectors`, `moved` (renamed parts, which have no file), `connectors` (lines), `places` (what the lines stand for once their grids are counted out) and `placesByKind`. |
+| `counts` | `parts` (files written), `withConnectors`, `withoutConnectors`, `moved` (renamed parts, which have no file), `connectors` (lines), `places` (what the lines stand for once their grids are counted out), `placesByKind`, and `tubeHoles` (how many of the places are holes inside tubes). |
 | `shadowFiles` | `all`, `used`, and the list of those `unused`: shadow files for parts the LDraw library no longer has. |
+| `additions` | The files that `part-connectors/additions/` had lines for. |
 | `problems.failed` | Parts whose file could not be written, by id. |
 | `problems.unresolvedIncludes` | By file: the `SNAP_INCL` references that name no shadow file. |
 | `problems.unreadableLines` | By file (`shadow/...` or `ldraw/...`): the shadow lines that could not be read, with line numbers. |
@@ -423,10 +499,11 @@ Two files describe a run and are not needed to use the data.
 - Thumbnails draw every part opaque, in one neutral colour; a part that is
   normally transparent does not look it.
 - Connectors are as complete as the shadow library is. A part it has no file
-  for gets its studs and not its holes, and the tubes under bricks
-  (`stud4.dat`) are switched off in the shadow library itself. Hollow studs
+  for gets its studs and its tubes, and not its ordinary holes. Hollow studs
   that a part makes longer (`stud2a.dat`) are lost, by the shadow library's
   own rule: about 260 snaps in all.
+- The tubes under slopes are not all found: where the tube is drawn with the
+  slanted primitive alone (`stud4s.dat`), there is no hole for it.
 
 ## Licence and credits
 
@@ -441,7 +518,8 @@ written into every part file.
 
 The connector files are also derived from the
 [LDCad Shadow Library](https://github.com/RolandMelkert/LDCadShadowLibrary)
-by Roland Melkert and its contributors, licensed under
+by Roland Melkert and its contributors, and from the few lines in its format
+that `part-connectors/additions/` adds to it, both licensed under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). That licence
 is share-alike: `connectors/` and `connectors-manifest.json` are published
 under CC BY-SA 4.0, and each file with connectors says so. They are kept

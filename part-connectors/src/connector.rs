@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use ldraw_parser::Vec3;
 use serde_json::{json, Map, Value};
 
-use crate::snap::{axes, Shape, Snap, IDENTITY};
+use crate::snap::{axes, Caps, Gender, Shape, Snap, IDENTITY};
 
 /// A connector repeated in rows: so many along its own X axis and so many
 /// along its own Z, `step` apart, starting at its position.
@@ -41,6 +41,11 @@ impl Connector {
         self.what["kind"].as_str().unwrap_or_default()
     }
 
+    /// Whether it is the hole inside a tube under a part. See [`TUBE_HOLE`].
+    pub fn is_tube(&self) -> bool {
+        self.what["tube"] == true
+    }
+
     pub fn to_json(&self) -> Value {
         let mut object = self.what.as_object().cloned().unwrap_or_default();
         object.insert("pos".into(), json!([number(self.pos.x, 4), number(self.pos.y, 4), number(self.pos.z, 4)]));
@@ -65,6 +70,13 @@ fn number(value: f64, decimals: i32) -> Value {
         json!(rounded)
     }
 }
+
+/// The name the shadow library gives the hole inside a tube under a brick,
+/// in lowercase. A stud fits in such a hole, and the brick then sits half a
+/// stud off from where its ordinary holes would put it. Whoever reads the
+/// list has to be able to tell the two kinds of hole apart, and the name is
+/// the one thing that does: the shape is that of any other hole for a stud.
+pub const TUBE_HOLE: &str = "astud";
 
 /// Places closer than this, in LDU, are the same place.
 const GRAIN: f64 = 1e-3;
@@ -91,6 +103,39 @@ fn written_axes(snap: &Snap) -> [Vec3; 3] {
     let towards = if y.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 0.0, 1.0) };
     let x = (towards - y * towards.dot(y)).normalized();
     [x, y, x.cross(y)]
+}
+
+fn is_tube(snap: &Snap) -> bool {
+    snap.ids.iter().any(|id| id == TUBE_HOLE)
+}
+
+/// As wide as a stud, in LDU, from its middle.
+const STUD_RADIUS: f64 = 6.0;
+
+/// Openings this near each other, in LDU, are one opening. Wider than
+/// [`GRAIN`]: a hole written by hand in a part's shadow file and a tube that
+/// came through a tilted reference do not agree to the last decimal.
+const SAME_OPENING: f64 = 0.05;
+
+/// Where a stud can go into the hole that is at `point`: each end of the
+/// hole that is open and as wide as a stud there. None for anything that is
+/// not a hole.
+fn openings(snap: &Snap, point: Vec3) -> Vec<Vec3> {
+    let Shape::Cylinder { gender: Gender::Female, sections, caps } = &snap.shape else { return Vec::new() };
+    let (Some(first), Some(last)) = (sections.first(), sections.last()) else { return Vec::new() };
+    // The shape runs along its own -Y: from its position, or half to each side of it.
+    let along = axes(&snap.ori)[1] * -1.0;
+    let length: f64 = sections.iter().map(|s| s.length).sum();
+    let start = if snap.center { point - along * (length / 2.0) } else { point };
+    let fits = |radius: f64| (radius - STUD_RADIUS).abs() < 0.01;
+    let mut found = Vec::new();
+    if !matches!(caps, Caps::A | Caps::Two) && fits(first.radius) {
+        found.push(start);
+    }
+    if !matches!(caps, Caps::B | Caps::Two) && fits(last.radius) {
+        found.push(start + along * length);
+    }
+    found
 }
 
 fn from_axes([a, b, c]: [Vec3; 3]) -> [f64; 9] {
@@ -150,6 +195,9 @@ fn describe(snap: &Snap, own: [Vec3; 3]) -> Value {
     if snap.slide {
         put("slide", json!(true));
     }
+    if is_tube(snap) {
+        put("tube", json!(true));
+    }
     if let Some(group) = &snap.group {
         put("group", json!(group));
     }
@@ -166,11 +214,28 @@ pub fn connectors(snaps: &[Snap]) -> Vec<Connector> {
     // those of the first snap of each description; the rest have the same
     // ones to six decimals.
     let mut kinds: BTreeMap<String, (Value, [Vec3; 3], Vec<Vec3>)> = BTreeMap::new();
+    // A tube that a part's own shadow file has a hole for is that hole, and
+    // is not said a second time as a tube: a round plate has its one hole in
+    // the middle from its own file, and its one tube from the primitive.
+    let has_tubes = snaps.iter().any(is_tube);
+    let ordinary: Vec<Vec3> = snaps
+        .iter()
+        .filter(|snap| has_tubes && !is_tube(snap))
+        .flat_map(|snap| snap.points().into_iter().flat_map(|point| openings(snap, point)))
+        .collect();
+    let covered = |at: Vec3| ordinary.iter().any(|other| (*other - at).length() < SAME_OPENING);
     for snap in snaps {
         let own = written_axes(snap);
         let what = describe(snap, own);
+        let mut points = snap.points();
+        if is_tube(snap) {
+            points.retain(|point| !openings(snap, *point).into_iter().any(covered));
+            if points.is_empty() {
+                continue;
+            }
+        }
         let entry = kinds.entry(what.to_string()).or_insert_with(|| (what, own, Vec::new()));
-        entry.2.extend(snap.points());
+        entry.2.extend(points);
     }
 
     let mut list = Vec::new();
@@ -283,6 +348,43 @@ mod tests {
             json(&snaps(STUD)),
             r#"[{"caps":"A","gender":"M","kind":"cyl","pos":[0,0,0],"secs":[["R",6,4]]}]"#
         );
+    }
+
+    #[test]
+    fn the_hole_inside_a_tube_is_marked_and_kept_apart_from_ordinary_holes() {
+        // Two holes of the same shape side by side at the roof of a part, one of them a tube's.
+        let text = "0 !LDCAD SNAP_CYL [id=aStud] [gender=F] [caps=A] [secs=R 6 4] [pos=0 4 0] [ori=1 0 0 0 -1 0 0 0 -1]\n\
+                    0 !LDCAD SNAP_CYL [gender=F] [caps=A] [secs=R 6 4] [pos=20 4 0] [ori=1 0 0 0 -1 0 0 0 -1]";
+        let list = connectors(&snaps(text));
+        assert_eq!(list.len(), 2, "not one grid of two");
+        let tubes: Vec<&Connector> = list.iter().filter(|connector| connector.is_tube()).collect();
+        assert_eq!((tubes.len(), tubes[0].pos), (1, Vec3::new(0.0, 4.0, 0.0)));
+        assert_eq!(tubes[0].to_json()["tube"], true);
+        assert!(list.iter().find(|connector| !connector.is_tube()).unwrap().to_json().get("tube").is_none());
+    }
+
+    #[test]
+    fn a_tube_that_the_part_has_a_hole_of_its_own_for_is_not_said_twice() {
+        // The tube is closed at 4 and opens 4 further down, at 8. The part's own
+        // hole is written from the other end: it opens at 8 and reaches up.
+        let tube = "0 !LDCAD SNAP_CYL [id=aStud] [gender=F] [caps=A] [secs=R 6 4] [pos=0 4 0] [ori=1 0 0 0 -1 0 0 0 -1]";
+        let own = "0 !LDCAD SNAP_CYL [gender=F] [caps=one] [secs=R 6 4] [pos=0 8 0]";
+        assert_eq!(
+            json(&snaps(&format!("{tube}\n{own}"))),
+            r#"[{"caps":"B","gender":"F","kind":"cyl","pos":[0,8,0],"secs":[["R",6,4]]}]"#
+        );
+        // Written by hand, it may be a few hundredths off.
+        let nearly = "0 !LDCAD SNAP_CYL [gender=F] [caps=one] [secs=R 6 4] [pos=0.02 8.01 0]";
+        assert_eq!(connectors(&snaps(&format!("{tube}\n{nearly}"))).len(), 1);
+        // A hole open at both ends covers a tube at either of them, and one that lies about its position too.
+        let through = "0 !LDCAD SNAP_CYL [gender=F] [caps=none] [secs=R 6 8] [center=true] [pos=0 4 0]";
+        assert_eq!(connectors(&snaps(&format!("{tube}\n{through}"))).len(), 1);
+        // A narrower hole at the same place does not: a stud does not fit it.
+        let narrow = "0 !LDCAD SNAP_CYL [gender=F] [caps=one] [secs=R 4 4] [pos=0 8 0]";
+        assert_eq!(connectors(&snaps(&format!("{tube}\n{narrow}"))).len(), 2);
+        // Nor a hole beside it. Of two tubes, only the one that is covered goes.
+        let list = connectors(&snaps(&format!("{tube} [grid=2 1 20 0]\n{own}")));
+        assert_eq!(list.iter().filter(|connector| connector.is_tube()).map(Connector::places).sum::<usize>(), 1);
     }
 
     #[test]

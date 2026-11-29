@@ -8,6 +8,7 @@
 #      and writes the editor's data files        -> out/catalog.json, out/colors.json, out/manifest.json
 #   3. renders a thumbnail for every part        -> out/thumbnails/*.png
 #   4. works out where every part connects       -> out/connectors/*.json, out/connectors-manifest.json
+#      (from both libraries and part-connectors/additions/)
 #
 # Files of parts that are no longer in the library are deleted from out/.
 #
