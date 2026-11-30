@@ -1,39 +1,86 @@
 # ldrawjs-utils
 
-The tools that turn the official [LDraw](https://www.ldraw.org) parts library
-into the files the [ldrawjs](https://github.com/ldrawjs/ldrawjs) editor loads:
-one 3D model and one picture per part, a searchable catalog, the colour
-table, and for each part the places where it connects to others.
+The build pipeline for the parts data of
+[ldrawjs](https://github.com/ldrawjs/ldrawjs), a brick model editor that runs
+in the browser. It turns the official [LDraw](https://www.ldraw.org) parts
+library into the files the editor loads: one 3D model and one picture per
+part, a searchable catalog, the colour table, and for each part the places
+where it connects to others.
 
-The result is published from
-[ldrawjs-db](https://github.com/ldrawjs/ldrawjs-db). This repository is how
-that data is made, and made again whenever the LDraw library has a new
-release.
+[Editor](https://github.com/ldrawjs/ldrawjs) ·
+[Published data](https://ldrawjs.github.io/ldrawjs-db/) ·
+[Data repository](https://github.com/ldrawjs/ldrawjs-db) ·
+[Data formats](#data-formats)
 
 ![How the parts data is made: the LDraw library and the LDCad Shadow Library go through three tools into the files that ldrawjs-db publishes](docs/data-flow.svg)
 
-## One command
+- **Three command-line tools, written in Rust**, with three small
+  dependencies between them (`rayon`, `serde_json`, `png`). No GPU, no
+  browser and no network are needed once the libraries are downloaded.
+- **Fast.** The whole library, about 24,000 parts, is rebuilt in under two
+  minutes on a laptop, the download aside.
+- **Deterministic.** The same input gives byte-identical output, with no
+  timestamps in it, so a new release of the library shows up as a diff of
+  what really changed.
+- **Standard formats.** Models are binary glTF 2.0 that pass the Khronos
+  validator; everything else is PNG or JSON, [specified below](#data-formats).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Repository layout](#repository-layout)
+- [The tools](#the-tools)
+  - [`ldraw-to-glb`](#ldraw-to-glb)
+  - [`part-thumbnails`](#part-thumbnails)
+  - [`part-connectors`](#part-connectors)
+- [Data formats](#data-formats)
+  - [The part files](#the-part-files)
+  - [The catalog](#the-catalog)
+  - [The colour table](#the-colour-table)
+  - [The thumbnails](#the-thumbnails)
+  - [The connector files](#the-connector-files)
+  - [The reports](#the-reports)
+- [Updating and publishing](#updating-and-publishing)
+- [Development](#development)
+- [Known limits](#known-limits)
+- [Licence and credits](#licence-and-credits)
+
+## Quick start
+
+### Requirements
+
+| | |
+|---|---|
+| Rust | A recent stable toolchain (1.77 or later). |
+| `curl`, `unzip`, `git` | For downloading the two libraries. |
+| Node.js | Only for `--validate`. |
+| Disk | About 800 MB for the libraries and 1.8 GB for the output. |
+
+### Build everything
 
 ```sh
+git clone https://github.com/ldrawjs/ldrawjs-utils.git
+cd ldrawjs-utils
 scripts/update-data.sh
 ```
 
-It downloads the library and the LDCad Shadow Library, converts every part,
-renders every thumbnail and works out every part's connectors. On a ten-core
-laptop the conversion takes about 8 seconds, the thumbnails a little over a
-minute and the connectors about a second; the download depends on the
-connection.
+The script downloads the LDraw library and the LDCad Shadow Library, converts
+every part, renders every thumbnail and works out every part's connectors.
 
 | Option | |
 |---|---|
 | `--skip-download` | Use the libraries already in `data/ldraw` and `data/shadow`. |
 | `--validate` | Also check every GLB with the Khronos glTF validator. Needs Node.js and takes a few minutes. |
+| `--help` | Show what the script does and these options. |
+
+### What comes out
 
 Everything lands in two folders, neither of which is committed:
 
 ```
 data/
-├── complete.zip        the library as downloaded (about 145 MB)
+├── complete.zip        the LDraw library as downloaded (about 130 MB)
 ├── ldraw/              the library unpacked (about 620 MB)
 └── shadow/             the LDCad Shadow Library (about 4,300 small files)
 
@@ -47,26 +94,63 @@ out/
 └── connectors-manifest.json  the same for the connectors
 ```
 
-Running it again is safe. The output is deterministic: converting the same
-library twice gives byte-identical files, with no timestamps in them. A full
-run also removes the files of parts that are no longer in the library, and
-the downloaded library is only replaced once the new one has arrived and
-unpacked completely.
+Running it again is safe:
 
-Publishing is a separate, manual step: copy the contents of `out/` into a
-checkout of ldrawjs-db and push it.
+- A full run removes the files of parts that are no longer in the library.
+- A downloaded library replaces the one in `data/` only once it has arrived
+  and unpacked completely.
+- Nothing is published. That is a separate step, described under
+  [Updating and publishing](#updating-and-publishing).
 
-## Requirements
+## How it works
 
-- A recent stable Rust toolchain (1.77 or later).
-- `curl`, `unzip` and `git`, for the downloads.
-- Node.js, only for `--validate`.
+The script runs three tools one after another. Each can also be run by
+itself, on the whole library or on a few parts.
 
-## What is here
+| | Tool | Reads | Writes | Takes |
+|---|---|---|---|---|
+| 1 | [`ldraw-to-glb`](#ldraw-to-glb) | `data/ldraw` | `out/parts`, `catalog.json`, `colors.json`, `manifest.json` | about 8 s |
+| 2 | [`part-thumbnails`](#part-thumbnails) | `out/parts` | `out/thumbnails` | a little over a minute |
+| 3 | [`part-connectors`](#part-connectors) | `data/ldraw`, `data/shadow`, `part-connectors/additions` | `out/connectors`, `connectors-manifest.json` | about 1 s |
 
-### `ldraw-to-glb/`
+The times are for the whole library on a ten-core laptop. All three tools use
+every core.
 
-A Cargo workspace of two crates.
+The order matters in one place: the thumbnails are drawn from the GLB files,
+so `part-thumbnails` runs after `ldraw-to-glb`. `part-connectors` reads the
+libraries directly and depends on neither.
+
+## Repository layout
+
+```
+ldrawjs-utils/
+├── scripts/
+│   └── update-data.sh        the one command: download, convert, render, connect
+├── ldraw-to-glb/             a Cargo workspace
+│   ├── parser/                 ldraw-parser: reads LDraw files (no dependencies)
+│   ├── pipeline/               ldraw-pipeline: writes GLB, catalog, colours (binary ldraw2glb)
+│   ├── scripts/fetch-library.sh
+│   └── validate/               the glTF validation behind --validate (Node.js)
+├── part-thumbnails/          a software renderer for the part pictures
+├── part-connectors/          works out where parts connect
+│   ├── additions/              our own shadow files, read after the shadow library's
+│   └── scripts/fetch-shadow.sh
+├── docs/
+│   └── data-flow.svg         the diagram above
+├── data/                     the libraries as downloaded (not committed)
+└── out/                      everything generated (not committed)
+```
+
+The three tools are separate Cargo projects, each built and tested from its
+own folder. `part-connectors` uses `ldraw-to-glb/parser` to find files in the
+library; nothing else is shared.
+
+## The tools
+
+### `ldraw-to-glb`
+
+Converts LDraw parts into GLB files, and writes the catalog and the colour
+table. It is a Cargo workspace of two crates:
 
 - **`parser/`** (`ldraw-parser`, no dependencies) reads LDraw files and
   flattens a part into plain geometry: it follows sub-file references, applies
@@ -81,18 +165,26 @@ cd ldraw-to-glb
 cargo run --release -p ldraw-pipeline                     # the whole library
 cargo run --release -p ldraw-pipeline -- --only 3001,3020 # just these parts
 cargo run --release -p ldraw-pipeline -- --help
-cargo test --release
 ```
 
-A run with `--only` writes GLB files and nothing else, so it cannot leave the
-catalog describing a handful of parts. Four of the tests check real parts and
-are skipped when `data/ldraw` is not there.
+| Option | Default | |
+|---|---|---|
+| `--library <dir>` | `../data/ldraw` | The LDraw folder, containing `parts/` and `p/`. |
+| `--out <dir>` | `../out` | Where the files are written. |
+| `--only <part,...>` | | Convert just these parts. Such a run writes GLB files and nothing else, so it cannot leave the catalog describing a handful of parts. |
+| `--conditional-lines` | off | Also store LDraw's conditional lines (see [The part files](#the-part-files)). Adds about 40% to the files. |
 
 `ldraw-to-glb/scripts/fetch-library.sh` downloads and unpacks the library on
 its own, and `ldraw-to-glb/validate/` holds the glTF validation used by
-`--validate`.
+`--validate`:
 
-### `part-thumbnails/`
+```sh
+cd ldraw-to-glb/validate
+npm install
+npm run validate          # every GLB in ../../out/parts
+```
+
+### `part-thumbnails`
 
 A small software renderer, with no GPU and no browser involved, so it runs
 anywhere and gives the same picture every time: orthographic camera,
@@ -104,14 +196,21 @@ cd part-thumbnails
 cargo run --release                                   # every part in ../out/parts
 cargo run --release -- --only 3001 --size 128 --color C91A09
 cargo run --release -- --help
-cargo test --release
 ```
 
-It reads the GLB files written by `ldraw-to-glb` and depends on the
-conventions below. If those change, its reader (`part-thumbnails/src/glb.rs`)
-has to follow.
+| Option | Default | |
+|---|---|---|
+| `--parts <dir>` | `../out/parts` | The folder with the part GLB files. |
+| `--out <dir>` | `../out/thumbnails` | Where the PNG files are written. |
+| `--size <px>` | `256` | Width and height of a picture. |
+| `--color <RRGGBB>` | `BFC4C8` | The colour of the part itself, in sRGB. |
+| `--only <part,...>` | | Render just these parts. |
 
-### `part-connectors/`
+It reads the GLB files written by `ldraw-to-glb` and depends on the
+conventions of [the part files](#the-part-files). If those change, its reader
+(`part-thumbnails/src/glb.rs`) has to follow.
+
+### `part-connectors`
 
 Works out where every part connects to others: its studs, the holes studs go
 into, pins and the holes for them, axles, clips, hinges.
@@ -132,20 +231,17 @@ scripts/fetch-shadow.sh                       # the shadow library -> ../data/sh
 cargo run --release                           # every part in ../data/ldraw
 cargo run --release -- --only 3001,3020       # just these parts
 cargo run --release -- --help
-cargo test --release
 ```
 
-It uses `ldraw-to-glb/parser` to find files in the library. A run with
-`--only` writes those parts' files and leaves the manifest alone. Ten of the
-tests check real parts and are skipped when the two libraries are not in
-`data/`.
+| Option | Default | |
+|---|---|---|
+| `--library <dir>` | `../data/ldraw` | The LDraw folder, containing `parts/` and `p/`. |
+| `--shadow <dir>` | `../data/shadow` | The shadow library, in the same layout. |
+| `--additions <dir>` | `additions` | Our own shadow files, described under [Additions to the shadow library](#additions-to-the-shadow-library). |
+| `--out <dir>` | `../out` | Where the files are written. |
+| `--only <part,...>` | | Just these parts. Such a run writes their files and leaves the manifest alone. |
 
-Beside the shadow library it reads `part-connectors/additions/`: a few shadow
-files of our own, described under
-[Additions to the shadow library](#additions-to-the-shadow-library).
-`--additions <dir>` names another folder.
-
-How the two libraries are read:
+#### How the two libraries are read
 
 - **A file's snaps** are those of every file it references, each placed the
   way the reference places that file; less what a `SNAP_CLEAR` takes away;
@@ -163,10 +259,12 @@ How the two libraries are read:
   and what is left is gathered into grids again: a whole rectangle where
   there is one, rows where there is not.
 
-The published description of the format
+#### Where the format's description is silent
+
+The published description of the shadow library's format
 (<https://www.melkert.net/LDCad/tech/meta>) is older than the library, and
 LDCad itself is the only reference. Where the two differ, or the description
-is silent, this is what the tool does:
+says nothing, this is what the tool does:
 
 - **An include brings the lines of the shadow file it names**, and of the
   shadow files that one includes; not what the official file of that name
@@ -235,13 +333,16 @@ of a tube under a slope, not its opening. `stud3.dat` is a solid pin.
   file for. Nothing was copied from LeoCAD's data, which is under another
   licence; it was only compared with.
 
-`connectors-manifest.json` is the report of a run: counts, the commit of the
-shadow library, and everything that could not be used. That is shadow lines
-that could not be read, includes that lead nowhere, unknown properties, and
-for each file how many of its snaps were lost to references that resized,
-mirrored or skewed it. Look at it after the shadow library has been updated.
+## Data formats
 
-## The part files
+What follows is the specification of every generated file. The same text is
+published with the data, in the readme of
+[ldrawjs-db](https://github.com/ldrawjs/ldrawjs-db).
+
+A part's `<id>` is its LDraw file name without `.dat`, in lowercase (`3001`,
+`3626cp01`), and is the same in every folder.
+
+### The part files
 
 Each part is a standard binary glTF 2.0 file. Anything that reads glTF can
 open one. A few conventions matter to a program that wants to place parts in
@@ -284,7 +385,7 @@ a model and colour them:
 
 Every file passes the Khronos glTF validator without errors or warnings.
 
-## The catalog
+### The catalog
 
 `catalog.json` lists every part that has a part file, and how to find it.
 
@@ -339,7 +440,7 @@ Every file passes the Khronos glTF validator without errors or warnings.
 - **`libraryUpdate`** is the newest LDraw release any of the parts belongs
   to, as `year-number`.
 
-## The colour table
+### The colour table
 
 `colors.json` is LDraw's colour table (`LDConfig.ldr`), sorted by code.
 
@@ -364,7 +465,7 @@ Every file passes the Khronos glTF validator without errors or warnings.
 | `alpha` | 0 to 255, only on a colour that is see-through. |
 | `luminance` | 0 to 255, only on a colour that glows. |
 
-## The thumbnails
+### The thumbnails
 
 `thumbnails/<id>.png` is one picture per part: 256 x 256 pixels, RGBA with a
 transparent background. The part is seen from the front, the right and
@@ -372,7 +473,7 @@ above, without perspective, and fills the picture. It is drawn in a neutral
 light grey (`#BFC4C8`) where it takes the colour it is given; prints and
 other fixed colours are their own.
 
-## The connector files
+### The connector files
 
 `connectors/<id>.json` is the list for one part. Every part has a file; one
 with nothing known about it has an empty list. A 2 x 4 plate:
@@ -457,7 +558,7 @@ underneath, which are written part by part. The tubes are not from the
 shadow library, which has them switched off; they are an addition of this
 project's, 25,738 of them in 4,142 parts.
 
-## The reports
+### The reports
 
 Two files describe a run and are not needed to use the data.
 
@@ -490,6 +591,67 @@ Two files describe a run and are not needed to use the data.
 | `problems.unknownToThisProgram` | Properties and names the format's description does not have, with counts. |
 | `problems.otherLdcadLines` | `!LDCAD` lines that are not about connecting, by name, with counts. |
 
+## Updating and publishing
+
+The data is rebuilt when the LDraw library has a new release, when the shadow
+library has gained parts, or when one of the tools has changed.
+
+1. **Rebuild.** `scripts/update-data.sh`, with `--validate` after a change to
+   `ldraw-to-glb`.
+2. **Read the two reports.** In `out/manifest.json`, `failed` should be empty
+   and `problems` short: both name the parts concerned. In
+   `out/connectors-manifest.json`, `problems` lists everything that could not
+   be used: shadow lines that could not be read, includes that lead nowhere,
+   unknown properties, and for each file how many of its snaps were lost to
+   references that resized, mirrored or skewed it. A new property there
+   usually means the shadow library's format has grown.
+3. **Publish.** Copy the contents of `out/` into a checkout of
+   [ldrawjs-db](https://github.com/ldrawjs/ldrawjs-db) and push it. Files of
+   parts that have left the library are gone from `out/` and have to go from
+   the checkout as well, which a plain copy does not do. With the two
+   repositories side by side:
+
+   ```sh
+   for dir in parts thumbnails connectors; do
+     rsync -a --delete "out/$dir/" "../ldrawjs-db/$dir/"
+   done
+   cp out/*.json ../ldrawjs-db/
+   ```
+
+4. **Update the specification** if a format changed: [Data formats](#data-formats)
+   here and `readme.md` in ldrawjs-db say the same thing and are changed
+   together.
+
+The editor finds the data through the `libraryUrl` in its `public/config.json`,
+so a copy published anywhere else works the same way.
+
+## Development
+
+Each tool is built and tested from its own folder:
+
+```sh
+(cd ldraw-to-glb    && cargo test --release)   # 55 tests
+(cd part-thumbnails && cargo test --release)   # 12 tests
+(cd part-connectors && cargo test --release)   # 59 tests
+```
+
+- **Tests that need the libraries skip themselves.** Four tests of
+  `ldraw-to-glb` and ten of `part-connectors` check real parts, and are
+  skipped when `data/ldraw` or `data/shadow` is not there. Run
+  `scripts/update-data.sh` once, or the two fetch scripts, to have them run.
+- **A bug fix comes with a test** that fails without it.
+- **The output is the regression test.** Since a run is deterministic, a
+  change that is not meant to change the data can be checked by comparing
+  `out/` before and after it, and one that is meant to shows exactly which
+  files it touched.
+- **The code is not laid out by `rustfmt`.** `cargo fmt` rewrites every file
+  of a crate; leave it out, and keep to the layout of the code around a
+  change.
+- **Comments say why**, in plain complete sentences.
+- **This README is the only documentation.** There are no READMEs inside the
+  tools. A change to a tool, an option or a format is described here in the
+  same change.
+
 ## Known limits
 
 - Textures (LDraw's `TEXMAP`) are not converted; such parts get their
@@ -507,24 +669,28 @@ Two files describe a run and are not needed to use the data.
 
 ## Licence and credits
 
-The code is MIT-licensed, as declared in the Cargo manifests.
+| What | Licence |
+|---|---|
+| The code in this repository | MIT, as declared in the Cargo manifests |
+| `part-connectors/additions/` | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
+| Generated: `parts/`, `thumbnails/`, `catalog.json`, `colors.json`, `manifest.json` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Generated: `connectors/`, `connectors-manifest.json` | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) |
 
-The data it processes is the
+The data the tools process is the
 [LDraw parts library](https://library.ldraw.org), the work of the LDraw
-community, licensed under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The generated
-files are derived from it and carry the same licence; the attribution is
-written into every part file.
+community, licensed under CC BY 4.0. The generated files are derived from it
+and carry the same licence; the attribution is written into every part file.
 
 The connector files are also derived from the
 [LDCad Shadow Library](https://github.com/RolandMelkert/LDCadShadowLibrary)
 by Roland Melkert and its contributors, and from the few lines in its format
 that `part-connectors/additions/` adds to it, both licensed under
-[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). That licence
-is share-alike: `connectors/` and `connectors-manifest.json` are published
-under CC BY-SA 4.0, and each file with connectors says so. They are kept
-apart from the part files for this reason, which stay under CC BY 4.0. LDraw™ is a trademark owned and licensed by the
-Jessiman Estate.
+CC BY-SA 4.0. That licence is share-alike: `connectors/` and
+`connectors-manifest.json` are published under CC BY-SA 4.0, and each file
+with connectors says so. They are kept apart from the part files for this
+reason, which stay under CC BY 4.0.
+
+LDraw™ is a trademark owned and licensed by the Jessiman Estate.
 
 This is an independent, community project. It is not affiliated with,
 sponsored by or endorsed by any toy manufacturer.
